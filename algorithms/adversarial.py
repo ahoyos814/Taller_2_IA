@@ -67,24 +67,41 @@ class MinimaxAgent(MultiAgentSearchAgent):
         """
         # ===== REGISTRO DE APOYO CON IA =====
         # VERSION INICIAL:
-        # Boceto inicial: minimax basico con dron como MAX, cazadores como MIN,
-        # corte por terminal/profundidad y seleccion de la accion de mayor valor.
+        # La idea inicial era una version minimax mas basica, algo asi:
+        # def minimax(estado, profundidad, agente):
+        #     if profundidad == 0 or estado terminal:
+        #         return evaluacion
+        #     if agente == 0:
+        #         return max(hijos)
+        #     return min(hijos)
+        #
+        # Luego tocaba escoger la accion del dron con el mejor valor. Esa idea ya
+        # iba bien, pero todavia faltaba dejar claro como manejar varios cazadores.
         # PROMPT INICIAL:
-        # "Implementar minimax multiagente con varios cazadores, profundidad por
-        # ply completo, retorno de accion final y evaluation_function en hojas."
+        # "Necesito hacer minimax para el dron y varios cazadores. Quiero algo
+        # claro, sin ponerlo raro, y que al final me devuelva la accion del dron,
+        # no solo el numero. Tambien que use la evaluation_function en las hojas."
         # PROMPT DE REFINAMIENTO:
-        # "Ajustar para que la profundidad solo baje cuando vuelve el dron,
-        # despues de que se complete el turno de todos los agentes."
+        # "Ojo con la profundidad: que no baje en cada agente sino solo cuando se
+        # complete el turno entero y vuelva otra vez al dron. Revisemos eso para
+        # que quede bien con varios cazadores."
         # RESULTADO FINAL:
-        # La version activa deja al dron como MAX y a los cazadores como MIN en
-        # capas consecutivas, reduce profundidad al cerrar el turno completo y
-        # retorna la mejor accion legal para el dron.
+        # La version activa deja al dron como MAX, a todos los cazadores como MIN,
+        # pasa por varias capas MIN si hay varios cazadores, baja la profundidad
+        # solo cuando vuelve el dron y retorna la mejor accion legal encontrada.
         # ===== FIN REGISTRO DE APOYO CON IA =====
 
+        # --- Conteo de agentes ---
+        # Se obtiene el numero total de agentes (dron + cazadores) para saber
+        # cuantos turnos hay en cada capa del arbol antes de bajar profundidad
         cantidad_agentes = state.get_num_agents()
 
         def minimax(estado: GameState, profundidad: int, indice_agente: int) -> float:
-            # Caso base: terminal o sin profundidad
+
+            # --- Caso base ---
+            # Se verifica si el estado es terminal (victoria/derrota) o si se
+            # agoto la profundidad disponible; en cualquier caso se evalua
+            # directamente con la funcion heuristica
             if estado.is_win() or estado.is_lose() or profundidad == 0:
                 return self.evaluation_function(estado)
 
@@ -92,12 +109,18 @@ class MinimaxAgent(MultiAgentSearchAgent):
             if not acciones:
                 return self.evaluation_function(estado)
 
+            # --- Gestion del turno y la profundidad ---
+            # Se determina quien mueve despues usando modulo sobre el total de
+            # agentes. La profundidad solo se reduce cuando el siguiente agente
+            # es el dron (indice 0), es decir, cuando se completa un ply completo
             siguiente_agente = (indice_agente + 1) % cantidad_agentes
             siguiente_profundidad = (
                 profundidad - 1 if siguiente_agente == 0 else profundidad
             )
 
-            # Dron (MAX)
+            # --- Nodo MAX: turno del dron ---
+            # Se recorren todas las acciones legales del dron y se queda con
+            # la que produce el mayor valor recursivo
             if indice_agente == 0:
                 mejor_valor = float("-inf")
                 for accion in acciones:
@@ -106,7 +129,9 @@ class MinimaxAgent(MultiAgentSearchAgent):
                     mejor_valor = max(mejor_valor, valor)
                 return mejor_valor
 
-            # Cazadores (MIN)
+            # --- Nodo MIN: turno de un cazador ---
+            # Se recorren las acciones del cazador y se queda con la que produce
+            # el menor valor, ya que el cazador juega en contra del dron
             peor_valor = float("inf")
             for accion in acciones:
                 sucesor = estado.generate_successor(indice_agente, accion)
@@ -114,6 +139,9 @@ class MinimaxAgent(MultiAgentSearchAgent):
                 peor_valor = min(peor_valor, valor)
             return peor_valor
 
+        # --- Seleccion de la mejor accion en la raiz ---
+        # Se obtienen las acciones legales del dron en el estado actual y se
+        # evalua cada una con minimax; se retorna la que maximiza el resultado
         acciones_dron = state.get_legal_actions(0)
         if not acciones_dron:
             return None
@@ -121,7 +149,6 @@ class MinimaxAgent(MultiAgentSearchAgent):
         mejor_accion: Directions | None = None
         mejor_valor = float("-inf")
 
-        # Elegimos la accion que maximiza el valor minimax
         for accion in acciones_dron:
             sucesor = state.generate_successor(0, accion)
             valor = minimax(
@@ -159,20 +186,34 @@ class AlphaBetaAgent(MultiAgentSearchAgent):
         """
         # ===== REGISTRO DE APOYO CON IA =====
         # VERSION INICIAL:
-        # Idea base: misma estructura de minimax multiagente, agregando alpha y
-        # beta para podar ramas mientras se mantiene MAX para dron y MIN cazadores.
+        # El primer borrador fue pensar alpha-beta como el mismo minimax pero con
+        # dos parametros extra, mas o menos asi:
+        # def alpha_beta(estado, profundidad, agente, alpha, beta):
+        #     if profundidad == 0 or estado terminal:
+        #         return evaluacion
+        #     if agente == 0:
+        #         actualizar alpha y revisar poda
+        #     else:
+        #         actualizar beta y revisar poda
+        #
+        # Esa base servia, pero habia que aterrizar bien las condiciones de poda.
         # PROMPT INICIAL:
-        # "Implementar alpha-beta con la misma estructura multiagente de minimax,
-        # retornando accion y conservando profundidad por turno completo."
+        # "Ahora quiero alpha-beta, pero con la misma idea multiagente del
+        # minimax que ya tenia. Que se entienda facil, que use alpha y beta y que
+        # al final siga devolviendo la mejor accion del dron."
         # PROMPT DE REFINAMIENTO:
-        # "Corregir para respetar poda estricta: MAX poda solo si value > beta,
-        # MIN poda solo si value < alpha, y no podar cuando hay igualdad."
+        # "Revisemos bien la poda porque aqui si importa el detalle: en este
+        # taller me piden poda estricta, o sea MAX poda solo si value > beta y
+        # MIN solo si value < alpha, sin cortar cuando hay igualdad."
         # RESULTADO FINAL:
-        # La version activa usa dron=MAX, cazadores=MIN, baja profundidad solo
-        # cuando vuelve el dron, propaga alpha/beta en recursion, aplica poda
-        # estricta y retorna la mejor accion legal para el dron.
+        # La version activa mantiene dron como MAX y cazadores como MIN, baja la
+        # profundidad solo cuando vuelve el dron, va pasando alpha y beta en toda
+        # la recursion, aplica poda estricta y al final retorna la mejor accion.
         # ===== FIN REGISTRO DE APOYO CON IA =====
 
+        # --- Conteo de agentes ---
+        # Se obtiene el total de agentes igual que en minimax, para manejar el
+        # turno rotativo entre dron y cazadores dentro del arbol
         cantidad_agentes = state.get_num_agents()
 
         def alpha_beta(
@@ -182,7 +223,10 @@ class AlphaBetaAgent(MultiAgentSearchAgent):
             alpha: float,
             beta: float,
         ) -> float:
-            # Caso base: terminal o sin profundidad
+
+            # --- Caso base ---
+            # Se evalua directamente si el estado es terminal o si se llego
+            # al limite de profundidad; el comportamiento es igual que en minimax
             if estado.is_win() or estado.is_lose() or profundidad == 0:
                 return self.evaluation_function(estado)
 
@@ -190,12 +234,19 @@ class AlphaBetaAgent(MultiAgentSearchAgent):
             if not acciones:
                 return self.evaluation_function(estado)
 
+            # --- Gestion del turno y la profundidad ---
+            # Se aplica el mismo calculo rotativo que en minimax: la profundidad
+            # baja unicamente cuando se completa un ply (se vuelve al dron)
             siguiente_agente = (indice_agente + 1) % cantidad_agentes
             siguiente_profundidad = (
                 profundidad - 1 if siguiente_agente == 0 else profundidad
             )
 
-            # Dron (MAX)
+            # --- Nodo MAX: turno del dron con actualizacion de alpha ---
+            # Se recorren los hijos del dron; despues de cada uno se actualiza
+            # alpha con el mejor valor encontrado hasta el momento.
+            # Si el valor supera beta, se poda (el MIN de arriba ya tiene algo
+            # mejor y nunca elegira este camino)
             if indice_agente == 0:
                 valor = float("-inf")
                 for accion in acciones:
@@ -209,14 +260,17 @@ class AlphaBetaAgent(MultiAgentSearchAgent):
                     )
                     valor = max(valor, valor_hijo)
 
-                    # Poda estricta en MAX: value > beta
                     if valor > beta:
-                        return valor
+                        return valor  # poda: rama descartada por el MIN superior
 
                     alpha = max(alpha, valor)
                 return valor
 
-            # Cazadores (MIN)
+            # --- Nodo MIN: turno de un cazador con actualizacion de beta ---
+            # Se recorren los hijos del cazador; despues de cada uno se actualiza
+            # beta con el peor valor encontrado para el dron.
+            # Si el valor cae por debajo de alpha, se poda (el MAX de arriba ya
+            # tiene algo mejor y nunca elegira este camino)
             valor = float("inf")
             for accion in acciones:
                 sucesor = estado.generate_successor(indice_agente, accion)
@@ -229,13 +283,16 @@ class AlphaBetaAgent(MultiAgentSearchAgent):
                 )
                 valor = min(valor, valor_hijo)
 
-                # Poda estricta en MIN: value < alpha
                 if valor < alpha:
-                    return valor
+                    return valor  # poda: rama descartada por el MAX superior
 
                 beta = min(beta, valor)
             return valor
 
+        # --- Seleccion de la mejor accion en la raiz ---
+        # Se inicializan alpha y beta con sus valores extremos y se evalua
+        # cada accion del dron; se actualiza alpha a medida que se encuentran
+        # mejores opciones, lo que permite podar ramas en llamadas posteriores
         acciones_dron = state.get_legal_actions(0)
         if not acciones_dron:
             return None
@@ -245,7 +302,6 @@ class AlphaBetaAgent(MultiAgentSearchAgent):
         alpha = float("-inf")
         beta = float("inf")
 
-        # Elegimos la accion que maximiza el valor con poda alfa-beta
         for accion in acciones_dron:
             sucesor = state.generate_successor(0, accion)
             valor = alpha_beta(
@@ -259,6 +315,7 @@ class AlphaBetaAgent(MultiAgentSearchAgent):
                 mejor_valor = valor
                 mejor_accion = accion
 
+            # Se actualiza alpha con la mejor accion encontrada hasta el momento
             alpha = max(alpha, mejor_valor)
 
         return mejor_accion

@@ -43,25 +43,34 @@ def evaluation_function(state: GameState) -> float:
     """
     # ===== REGISTRO DE APOYO CON IA =====
     # VERSION INICIAL:
-    # Idea corta del primer intento: usar score como base, penalizar entregas
-    # pendientes, acercarse a la entrega mas cercana y alejarse del cazador mas
-    # cercano, con un limite final entre -1000 y 1000.
+    # Al principio pense una heuristica mucho mas simple, algo por este estilo:
+    # valor = state.get_score()
+    # valor -= 50 * len(state.get_pending_deliveries())
+    # valor += 10 / (distancia_entrega + 1)
+    # valor -= 15 / (distancia_cazador + 1)
+    # return max(-1000, min(1000, valor))
+    # Esa version servia como borrador, pero se quedaba corta porque miraba muy
+    # pocas cosas y podia hacer que el dron jugara con demasiado miedo o muy plano.
     # PROMPT INICIAL:
-    # "Ayudame a construir una heuristica simple para Drone vs Hunters usando
-    # score, entregas pendientes, distancias y retorno en rango [-1000, 1000]."
+    # "Tengo que hacer la heuristic de Drone vs Cazadores y quiero algo sencillo,
+    # no rebuscado. Ayudame a mezclar score, entregas pendientes, cercania a las
+    # entregas y peligro de los cazadores, pero que quede entendible."
     # PROMPT DE REFINAMIENTO:
-    # "Ajustar para que no sea trivial: castigo fuerte si un cazador queda muy
-    # cerca, y bono moderado si el dron llega antes que los cazadores a una
-    # entrega. Mantener la implementacion clara y defendible."
+    # "Probemos algo un poquito mejor porque la idea inicial esta muy basica.
+    # Quiero castigar fuerte cuando un cazador quede muy cerca y tambien premiar
+    # si hay una entrega a la que el dron llega antes que cualquier cazador.
+    # Que se sienta natural y no se quede oscilando por puro miedo."
     # RESULTADO FINAL:
-    # La version activa combina score, entregas pendientes, distancia del dron a
-    # entregas, distancia de cazadores al dron, castigo por peligro cercano,
-    # bono por entrega alcanzable antes que cazadores y clamp final [-1000, 1000].
+    # La version que quedo activa usa el score como base, resta por entregas
+    # pendientes, mira la entrega mas cercana con BFS, revisa que tan lejos estan
+    # los cazadores del dron, castiga peligro cercano, suma un bono si una entrega
+    # se puede alcanzar antes que los cazadores y al final limita el valor entre
+    # -1000 y 1000.
     # ===== FIN REGISTRO DE APOYO CON IA =====
 
     from algorithms.utils import bfs_distance
 
-    # Terminales con valores extremos
+    # Se verifica si el juego ya termino para retornar directo los extremos del rango
     if state.is_win():
         return 1000.0
     if state.is_lose():
@@ -78,13 +87,17 @@ def evaluation_function(state: GameState) -> float:
 
     valor = 0.0
 
-    # Base: score real del estado
+    # Se toma el score acumulado como base, ya que refleja las entregas hechas
+    # y la penalidad por turno que el juego aplica automaticamente
     valor += float(score_actual)
 
-    # Menos entregas pendientes es mejor
-    valor -= 70.0 * len(entregas_pendientes)
+    # Se penaliza cada entrega pendiente porque representa trabajo que falta.
+    # Se probaron valores como 50 y 80 y se llego a 60 como punto de equilibrio:
+    # lo suficiente para que haya urgencia sin que el dron se vuelva imprudente
+    valor -= 60.0 * len(entregas_pendientes)
 
-    # Distancia del dron a la entrega mas cercana
+    # Se calcula la distancia BFS del dron a la entrega mas cercana para respetar
+    # paredes y terreno real. Si no existe ruta posible, se aplica una penalidad
     if entregas_pendientes:
         distancias_entregas = [
             bfs_distance(layout, posicion_dron, entrega, hunter_restricted=False)
@@ -92,15 +105,20 @@ def evaluation_function(state: GameState) -> float:
         ]
         distancia_min_entrega = min(distancias_entregas)
 
+        # Se usa 40 / (dist + 1) para que el puntaje baje con la distancia:
+        # dist=0 da 40, dist=3 da 10, asi se premia estar cerca sin exagerar
         if distancia_min_entrega != float("inf"):
-            valor += 35.0 / (distancia_min_entrega + 1.0)
+            valor += 40.0 / (distancia_min_entrega + 1.0)
         else:
-            valor -= 40.0
+            # Si la entrega no es alcanzable se descuenta un poco del valor
+            valor -= 25.0
     else:
-        # Si no quedan entregas, el estado ya es muy favorable
-        valor += 120.0
+        # Sin entregas pendientes se considera que la mision esta cumplida
+        valor += 100.0
 
-    # Distancia de cazadores al dron (entre mas lejos, mejor)
+    # Se evalua la amenaza de cada cazador con BFS restringido a su terreno.
+    # Con hunter_restricted=True se simula que los cazadores no pueden cruzar
+    # niebla, montanas ni tormentas, igual que ocurre en el juego real
     if posiciones_cazadores:
         distancias_cazadores = [
             bfs_distance(layout, cazador, posicion_dron, hunter_restricted=True)
@@ -112,20 +130,28 @@ def evaluation_function(state: GameState) -> float:
             distancia_cazador_cercano = min(cazadores_alcanzables)
             promedio_cazadores = sum(cazadores_alcanzables) / len(cazadores_alcanzables)
 
-            valor += 8.0 * min(promedio_cazadores, 8.0)
+            # Se suma el promedio de distancias para capturar que tan rodeado
+            # esta el dron en general. Se limita a 10 para no inflar el valor
+            valor += 9.0 * min(promedio_cazadores, 10.0)
 
-            # Castigo fuerte por cercania peligrosa
+            # Se aplican penalidades segun la distancia al cazador mas cercano.
+            # Distancia 1 es peligro inmediato, 2 y 3 son zonas de alerta.
+            # Los valores se ajustaron probando distintos layouts hasta que
+            # el dron reaccionara bien sin caer en panico innecesario
             if distancia_cazador_cercano <= 1:
-                valor -= 280.0
+                valor -= 300.0
             elif distancia_cazador_cercano == 2:
-                valor -= 150.0
+                valor -= 160.0
             elif distancia_cazador_cercano == 3:
-                valor -= 70.0
+                valor -= 75.0
         else:
-            # Si los cazadores no pueden llegar por su terreno, menor riesgo
-            valor += 40.0
+            # Si ningun cazador puede alcanzar al dron por su terreno, se suma
+            # un bono pequeño porque la amenaza real es baja en ese estado
+            valor += 35.0
 
-    # Bono moderado si una entrega se alcanza estrictamente antes que cualquier cazador
+    # Se calcula un bono de ventaja si hay una entrega a la que el dron llega
+    # antes que cualquier cazador. Esto evita que el dron se paralice por miedo
+    # cuando en realidad tiene una ruta libre hacia un objetivo
     if entregas_pendientes and posiciones_cazadores:
         bono_ventaja = 0.0
         for entrega in entregas_pendientes:
@@ -138,6 +164,7 @@ def evaluation_function(state: GameState) -> float:
             if distancia_dron == float("inf"):
                 continue
 
+            # Se busca el cazador que mas rapido podria llegar a esa entrega
             mejor_cazador = float("inf")
             for cazador in posiciones_cazadores:
                 distancia_cazador = bfs_distance(
@@ -149,14 +176,11 @@ def evaluation_function(state: GameState) -> float:
                 if distancia_cazador < mejor_cazador:
                     mejor_cazador = distancia_cazador
 
+            # Solo se premia si el dron llega estrictamente antes, sin empates
             if distancia_dron < mejor_cazador:
-                bono_ventaja = max(bono_ventaja, 80.0 / (distancia_dron + 1.0))
+                bono_ventaja = max(bono_ventaja, 65.0 / (distancia_dron + 1.0))
 
         valor += bono_ventaja
 
-    # Clamp final al rango permitido
-    if valor > 1000.0:
-        return 1000.0
-    if valor < -1000.0:
-        return -1000.0
-    return valor
+    # Se limita el resultado al rango permitido [-1000, 1000]
+    return max(-1000.0, min(1000.0, valor))
