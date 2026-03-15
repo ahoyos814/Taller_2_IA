@@ -350,5 +350,55 @@ class ExpectimaxAgent(MultiAgentSearchAgent):
         - Do NOT prune in expectimax (unlike alpha-beta).
         - self.prob is set via the constructor argument prob.
         """
-        # TODO: Implement your code here
-        return None
+        
+        def expectimax(estado: GameState, indice_agente: int, profundidad: int) -> float:
+            # Estado terminal: ganar o perder
+            if estado.is_win() or estado.is_lose():
+                return self.evaluation_function(estado)
+
+            num_agentes = estado.get_num_agents()
+
+            # Cuando todos los agentes han movido, se reduce la profundidad
+            if indice_agente == num_agentes:
+                indice_agente = 0
+                profundidad -= 1
+
+            # Se alcanzó la profundidad máxima: evaluar estado
+            if profundidad == 0:
+                return self.evaluation_function(estado)
+
+            acciones_legales = estado.get_legal_actions(indice_agente)
+            if not acciones_legales:
+                return self.evaluation_function(estado)
+
+            sucesores = [
+                estado.generate_successor(indice_agente, accion)
+                for accion in acciones_legales
+            ]
+            valores_hijos = [
+                expectimax(s, indice_agente + 1, profundidad) for s in sucesores
+            ]
+
+            if indice_agente == 0:
+                # Nodo del dron: MAX
+                return max(valores_hijos)
+            else:
+                # Nodo del cazador: AZAR con modelo mixto
+                p = self.prob
+                valor_codicioso = min(valores_hijos)      # cazador actúa óptimamente
+                valor_aleatorio = sum(valores_hijos) / len(valores_hijos)  # cazador actúa al azar
+                return (1 - p) * valor_codicioso + p * valor_aleatorio
+
+        acciones_legales = state.get_legal_actions(self.index)
+        if not acciones_legales:
+            return None
+
+        # Elegir la acción que maximiza el valor expectimax
+        mejor_accion = max(
+            acciones_legales,
+            key=lambda accion: expectimax(
+                state.generate_successor(self.index, accion), 1, self.depth
+            ),
+        )
+        return mejor_accion
+
